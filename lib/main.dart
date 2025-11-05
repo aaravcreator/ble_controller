@@ -18,7 +18,7 @@ class _BLEAppState extends State<BLEApp> {
   BluetoothDevice? _connectedDevice;
   BluetoothCharacteristic? _characteristic;
   final TextEditingController _inputController = TextEditingController();
-  List<ScanResult> _scanResults = [];
+  List<BluetoothDevice> _bondedDevices = [];
 
   bool _isSending = false;
   String _currentCommand = "";
@@ -26,7 +26,7 @@ class _BLEAppState extends State<BLEApp> {
   @override
   void initState() {
     super.initState();
-    requestPermissions();
+    requestPermissions().then((_) => loadBondedDevices());
   }
 
   Future<void> requestPermissions() async {
@@ -38,13 +38,19 @@ class _BLEAppState extends State<BLEApp> {
     ].request();
   }
 
-  void startScan() {
-    _scanResults.clear();
-    FlutterBluePlus.startScan(timeout: const Duration(seconds: 4));
-    FlutterBluePlus.scanResults.listen((results) {
-      setState(() {
-        _scanResults = results;
-      });
+  Future<void> loadBondedDevices() async {
+    // FlutterBluePlus does not expose bonded devices directly,
+    // but it exposes connected + known devices
+    List<BluetoothDevice> devices = await FlutterBluePlus.connectedDevices;
+    setState(() {
+      print("Found ${devices.length} connected devices.");
+      // Filter only BLE devices (HM-10 shows as "HMSoft" or "HM-10")
+      _bondedDevices = devices
+          .where((d) =>
+              d.name.contains("HC-05") ||
+              d.name.contains("HMSoft") ||
+              d.name.contains("HM-10"))
+          .toList();
     });
   }
 
@@ -91,7 +97,7 @@ class _BLEAppState extends State<BLEApp> {
   void continuouslySendCommand() async {
     while (_isSending) {
       await sendData(_currentCommand);
-      // await Future.delayed(const Duration(milliseconds: 10));
+      await Future.delayed(const Duration(milliseconds: 50));
     }
   }
 
@@ -113,80 +119,74 @@ class _BLEAppState extends State<BLEApp> {
     );
   }
 
+  Widget controlUI() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text("Connected to: ${_connectedDevice!.name}"),
+        const SizedBox(height: 12),
+        Center(
+          child: Column(
+            children: [
+              joystickButton(icon: Icons.arrow_upward, command: "F"),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  joystickButton(icon: Icons.arrow_back, command: "L"),
+                  const SizedBox(width: 20),
+                  joystickButton(icon: Icons.arrow_forward, command: "R"),
+                ],
+              ),
+              joystickButton(icon: Icons.arrow_downward, command: "B"),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.all(8.0),
+          child: TextField(
+            controller: _inputController,
+            decoration: const InputDecoration(
+              labelText: "Send custom data",
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8.0),
+          child: ElevatedButton(
+            onPressed: () {
+              final text = _inputController.text.trim();
+              if (text.isNotEmpty) {
+                sendData("$text\n");
+                _inputController.clear();
+              }
+            },
+            child: const Text("Send"),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget deviceListUI() {
+    return ListView(
+      children: _bondedDevices.map((d) {
+        return ListTile(
+          title: Text(d.name.isNotEmpty ? d.name : d.id.toString()),
+          subtitle: Text(d.id.toString()),
+          trailing: const Icon(Icons.bluetooth),
+          onTap: () => connectToDevice(d),
+        );
+      }).toList(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text("HM-10 BLE Controller")),
-      body: Column(
-        children: [
-          ElevatedButton(
-            onPressed: startScan,
-            child: const Text("Scan for BLE Devices"),
-          ),
-          Expanded(
-            child: ListView(
-              children: _scanResults.map((r) {
-                return ListTile(
-                  title: Text(r.device.name.isNotEmpty
-                      ? r.device.name
-                      : r.device.id.toString()),
-                  subtitle: Text(r.device.id.toString()),
-                  onTap: () => connectToDevice(r.device),
-                );
-              }).toList(),
-            ),
-          ),
-          if (_connectedDevice != null)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text("Connected to: ${_connectedDevice!.name}"),
-                const SizedBox(height: 12),
-                Center(
-                  child: Column(
-                    children: [
-                      joystickButton(icon: Icons.arrow_upward, command: "F"),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          joystickButton(icon: Icons.arrow_back, command: "L"),
-                          const SizedBox(width: 20),
-                          joystickButton(
-                              icon: Icons.arrow_forward, command: "R"),
-                        ],
-                      ),
-                      joystickButton(icon: Icons.arrow_downward, command: "B"),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: TextField(
-                    controller: _inputController,
-                    decoration: const InputDecoration(
-                      labelText: "Send custom data",
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8.0),
-                  child: ElevatedButton(
-                    onPressed: () {
-                      final text = _inputController.text.trim();
-                      if (text.isNotEmpty) {
-                        sendData("$text\n");
-                        _inputController.clear();
-                      }
-                    },
-                    child: const Text("Send"),
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
+      body: _connectedDevice == null ? deviceListUI() : controlUI(),
     );
   }
 
